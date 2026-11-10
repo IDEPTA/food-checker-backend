@@ -1,0 +1,96 @@
+name: foodchecker
+
+x-app: &app
+  image: foodchecker-php
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  volumes:
+    - ..:/var/www/html
+  env_file:
+    - ../.env
+
+services:
+  backend:
+    <<: *app
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      pgsql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/up"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 60s
+
+  pgsql:
+    image: postgres:17-alpine
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgsql-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  horizon:
+    <<: *app
+    command: ["php", "artisan", "horizon", "--no-interaction"]
+    stop_grace_period: 90s
+    depends_on:
+      pgsql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  scheduler:
+    <<: *app
+    command: ["php", "artisan", "schedule:work", "--no-interaction"]
+    depends_on:
+      pgsql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  minio:
+    image: ghcr.io/coollabsio/minio:RELEASE.2025-10-15T17-29-55Z
+    command: ["server", "/data", "--console-address", ":9001"]
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "http://localhost:9000"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgsql-data:
+    name: docker_pgsql-data
+  redis-data:
+    name: docker_redis-data
+  minio-data:
+    name: docker_minio-data
