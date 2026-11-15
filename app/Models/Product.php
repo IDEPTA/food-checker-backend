@@ -2,13 +2,16 @@
 
 namespace App\Models;
 
+use App\Enums\NovaGroup;
+use App\Enums\NutriscoreGrade;
 use App\Models\Shared\File;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 
-class Products extends Model
+class Product extends Model
 {
     use HasFactory, HasUuids;
 
@@ -19,7 +22,6 @@ class Products extends Model
         'quantity',
         'lang',
         'ingredients_text',
-        'categories_tags',
         'countries_tags',
         'allergens_tags',
         'traces_tags',
@@ -39,18 +41,29 @@ class Products extends Model
     protected function casts(): array
     {
         return [
-            'categories_tags' => 'array',
             'countries_tags' => 'array',
             'allergens_tags' => 'array',
             'traces_tags' => 'array',
             'additives_tags' => 'array',
             'nutriments' => 'array',
+            'nutriscore_grade' => NutriscoreGrade::class,
             'nutriscore_score' => 'integer',
-            'nova_group' => 'integer',
+            'nova_group' => NovaGroup::class,
             'raw_data' => 'array',
         ];
     }
 
+    /**
+     * @return BelongsToMany
+     */
+    public function categories(): BelongsToMany
+    {
+        return $this->belongsToMany(Category::class, 'category_product', 'product_id', 'category_id');
+    }
+
+    /**
+     * @return MorphMany
+     */
     public function files(): MorphMany
     {
         return $this->morphMany(File::class, 'model');

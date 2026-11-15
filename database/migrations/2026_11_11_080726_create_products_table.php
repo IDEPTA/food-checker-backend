@@ -19,7 +19,6 @@ return new class extends Migration
             $table->text('quantity')->nullable()->comment('Кол-во продукта в упаковке с единицей измерения');
             $table->string('lang', 32)->nullable()->comment('Код основного языка карточки продукта');
             $table->text('ingredients_text')->nullable()->comment('Текст состава продукта на выбранном языке');
-            $table->json('categories_tags')->nullable()->comment('Массив тегов категорий продукта');
             $table->json('countries_tags')->nullable()->comment('Массив тегов стран продажи, а не производства');
             $table->json('allergens_tags')->nullable()->comment('Массив тегов аллергенов; NULL означает отсутствие данных');
             $table->json('traces_tags')->nullable()->comment('Массив тегов аллергенов, возможные следы которых указаны на упаковке');

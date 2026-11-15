@@ -2,7 +2,10 @@
 
 namespace App\Console\Commands;
 
-use App\Models\Products;
+use App\Enums\NovaGroup;
+use App\Enums\NutriscoreGrade;
+use App\Models\Category;
+use App\Models\Product;
 use App\Models\Shared\File;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -11,17 +14,22 @@ use RuntimeException;
 
 class ImportProducts extends Command
 {
-    protected $signature = 'products:import {path : Path to the Open Food Facts CSV file}
+    protected $signature = 'products:import
                             {--dry-run : Parse the entire file without writing to the database}';
 
     protected $description = 'Import products from an Open Food Facts CSV file';
+
+    /**
+     * @var array<string, string>
+     */
+    private array $categoryIds = [];
 
     /**
      * Execute the console command.
      */
     public function handle(): int
     {
-        $path = $this->argument('path');
+        $path = storage_path('app/imports/food-ru-by.csv');
 
         if (! is_file($path) || ! is_readable($path)) {
             $this->error('CSV file does not exist or is not readable.');
@@ -35,8 +43,13 @@ class ImportProducts extends Command
         $imageCount = 0;
         $batch = [];
         $fileBatch = [];
+        $categoryBatch = [];
 
         try {
+            if (! $this->option('dry-run')) {
+                $this->categoryIds = Category::whereNotNull('source_tag')->pluck('id', 'source_tag')->all();
+            }
+
             $headers = fgetcsv($file, escape: '');
 
             if ($headers === false || $headers === [null]) {
@@ -44,7 +57,7 @@ class ImportProducts extends Command
             }
 
             $headers[0] = preg_replace('/^\xEF\xBB\xBF/', '', $headers[0]);
-            $required = array_merge(array_diff((new Products)->getFillable(), ['barcode', 'name', 'raw_data']), ['code', 'product_name', 'images']);
+            $required = array_merge(array_diff((new Product)->getFillable(), ['barcode', 'name', 'raw_data']), ['code', 'product_name', 'images', 'categories_tags']);
             $missing = array_diff($required, $headers);
 
             if ($missing !== [] || count(array_unique($headers)) !== count($headers)) {
@@ -64,14 +77,32 @@ class ImportProducts extends Command
 
                 $row = array_combine($headers, $values);
                 $attributes = $this->productAttributes($row);
-                $batch[$attributes['barcode']] = (new Products($attributes))->getAttributes();
+                $tags = $this->structuredValue($row['categories_tags']) ?? [];
+
+                if (! array_is_list($tags)) {
+                    throw new RuntimeException('categories_tags must be a list.');
+                }
+
+                foreach ($tags as $tag) {
+                    if (! is_string($tag) || trim($tag) === '') {
+                        throw new RuntimeException('categories_tags must contain non-empty strings.');
+                    }
+
+                    if (! $this->option('dry-run') && ! isset($this->categoryIds[$tag])) {
+                        throw new RuntimeException("Unknown category {$tag}. Run php artisan db:seed --class=CategorySeeder before importing products.");
+                    }
+                }
+
+                $categoryBatch[$attributes['barcode']] = array_values(array_unique(array_merge($categoryBatch[$attributes['barcode']] ?? [], $tags)));
+                $batch[$attributes['barcode']] = (new Product($attributes))->getAttributes();
                 $fileBatch[$attributes['barcode']] = $this->imageFiles($attributes['barcode'], $row['images']);
                 $imageCount += count($fileBatch[$attributes['barcode']]);
 
                 if ($processed % 250 === 0) {
-                    $saved += $this->saveBatch($batch, $fileBatch);
+                    $saved += $this->saveBatch($batch, $fileBatch, $categoryBatch);
                     $batch = [];
                     $fileBatch = [];
+                    $categoryBatch = [];
                     $this->line("Processed: {$processed}");
                 }
             }
@@ -80,7 +111,7 @@ class ImportProducts extends Command
                 throw new RuntimeException('Could not read the entire CSV file.');
             }
 
-            $saved += $this->saveBatch($batch, $fileBatch);
+            $saved += $this->saveBatch($batch, $fileBatch, $categoryBatch);
         } catch (RuntimeException $exception) {
             $this->error("Record {$processed}: {$exception->getMessage()}");
             $this->warn("Records saved before the error: {$saved}. You can rerun the import after fixing the error.");
@@ -112,11 +143,11 @@ class ImportProducts extends Command
 
         $attributes = ['barcode' => $barcode, 'raw_data' => $row];
 
-        foreach (['brands', 'quantity', 'lang', 'nutrition_data_per', 'serving_size', 'nutriscore_grade'] as $field) {
-            $attributes[$field] = trim($row[$field]) === '' ? null : $row[$field];
+        foreach (['brands', 'quantity', 'lang', 'nutrition_data_per', 'serving_size'] as $field) {
+            $attributes[$field] = $this->decodedText($row[$field]);
         }
 
-        foreach (['lang', 'nutrition_data_per', 'nutriscore_grade'] as $field) {
+        foreach (['lang', 'nutrition_data_per'] as $field) {
             if ($attributes[$field] !== null && mb_strlen($attributes[$field]) > 32) {
                 throw new RuntimeException("{$barcode}: {$field} exceeds 32 characters.");
             }
@@ -125,7 +156,7 @@ class ImportProducts extends Command
         $attributes['name'] = $this->localizedText($row['product_name'], $row['lang']);
         $attributes['ingredients_text'] = $this->localizedText($row['ingredients_text'], $row['lang']);
 
-        foreach (['categories_tags', 'countries_tags', 'allergens_tags', 'traces_tags', 'additives_tags', 'nutriments'] as $field) {
+        foreach (['countries_tags', 'allergens_tags', 'traces_tags', 'additives_tags', 'nutriments'] as $field) {
             try {
                 $attributes[$field] = $this->structuredValue($row[$field]);
             } catch (RuntimeException $exception) {
@@ -143,9 +174,16 @@ class ImportProducts extends Command
             $attributes[$field] = $value === '' ? null : (int) $value;
         }
 
-        if ($attributes['nova_group'] !== null && ! in_array($attributes['nova_group'], [1, 2, 3, 4], true)) {
-            throw new RuntimeException("{$barcode}: nova_group must be between 1 and 4.");
+        if ($attributes['nova_group'] !== null) {
+            $attributes['nova_group'] = NovaGroup::tryFrom($attributes['nova_group'])
+                ?? throw new RuntimeException("{$barcode}: nova_group must be between 1 and 4.");
         }
+
+        $grade = $this->decodedText($row['nutriscore_grade']);
+        $attributes['nutriscore_grade'] = $grade === null
+            ? null
+            : (NutriscoreGrade::tryFrom(strtolower($grade))
+                ?? throw new RuntimeException("{$barcode}: invalid nutriscore_grade: {$grade}."));
 
         if ($attributes['nutriscore_score'] !== null && ($attributes['nutriscore_score'] < -32768 || $attributes['nutriscore_score'] > 32767)) {
             throw new RuntimeException("{$barcode}: nutriscore_score exceeds the smallInteger range.");
@@ -160,41 +198,67 @@ class ImportProducts extends Command
 
         foreach (array_unique(['ru', 'main', $language]) as $preferredLanguage) {
             foreach ($translations ?? [] as $translation) {
-                if (($translation['lang'] ?? null) === $preferredLanguage && trim($translation['text'] ?? '') !== '') {
-                    return $translation['text'];
+                $text = $this->decodedText($translation['text'] ?? '');
+
+                if (($translation['lang'] ?? null) === $preferredLanguage && $text !== null) {
+                    return $text;
                 }
             }
         }
 
         foreach ($translations ?? [] as $translation) {
-            if (trim($translation['text'] ?? '') !== '') {
-                return $translation['text'];
+            $text = $this->decodedText($translation['text'] ?? '');
+
+            if ($text !== null) {
+                return $text;
             }
         }
 
         return null;
     }
 
+    private function decodedText(string $value): ?string
+    {
+        $text = trim(html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+        return $text === '' ? null : $text;
+    }
+
     /**
      * @param  array<string, array<string, mixed>>  $batch
      * @param  array<string, list<array<string, mixed>>>  $fileBatch
+     * @param  array<string, list<string>>  $categoryBatch
      */
-    private function saveBatch(array $batch, array $fileBatch): int
+    private function saveBatch(array $batch, array $fileBatch, array $categoryBatch): int
     {
         if ($batch === [] || $this->option('dry-run')) {
             return 0;
         }
 
-        DB::transaction(function () use ($batch, $fileBatch): void {
-            Products::upsert(array_values($batch), ['barcode'], array_diff(array_keys(reset($batch)), ['barcode']));
+        DB::transaction(function () use ($batch, $fileBatch, $categoryBatch): void {
+            Product::upsert(array_values($batch), ['barcode'], array_diff(array_keys(reset($batch)), ['barcode']));
 
-            $products = Products::whereIn('barcode', array_keys($batch))->pluck('id', 'barcode');
+            $products = Product::whereIn('barcode', array_keys($batch))->pluck('id', 'barcode');
             $files = [];
+            $categoryLinks = [];
+
+            foreach ($categoryBatch as $barcode => $tags) {
+                foreach ($tags as $tag) {
+                    $categoryLinks[] = [
+                        'category_id' => $this->categoryIds[$tag],
+                        'product_id' => $products[$barcode],
+                    ];
+                }
+            }
+
+            foreach (array_chunk($categoryLinks, 500) as $chunk) {
+                DB::table('category_product')->insertOrIgnore($chunk);
+            }
 
             foreach ($fileBatch as $barcode => $images) {
                 foreach ($images as $image) {
                     $files[] = array_merge($image, [
-                        'model_type' => (new Products)->getMorphClass(),
+                        'model_type' => (new Product)->getMorphClass(),
                         'model_id' => $products[$barcode],
                     ]);
                 }
