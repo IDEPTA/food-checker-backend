@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Enums\Country;
 use App\Enums\NovaGroup;
 use App\Enums\NutriscoreGrade;
 use App\Models\Category;
@@ -57,7 +58,7 @@ class ImportProducts extends Command
             }
 
             $headers[0] = preg_replace('/^\xEF\xBB\xBF/', '', $headers[0]);
-            $required = array_merge(array_diff((new Product)->getFillable(), ['barcode', 'name', 'raw_data']), ['code', 'product_name', 'images', 'categories_tags']);
+            $required = array_merge(array_diff((new Product)->getFillable(), ['barcode', 'name', 'raw_data', 'countries']), ['code', 'product_name', 'images', 'categories_tags', 'countries_tags']);
             $missing = array_diff($required, $headers);
 
             if ($missing !== [] || count(array_unique($headers)) !== count($headers)) {
@@ -156,13 +157,32 @@ class ImportProducts extends Command
         $attributes['name'] = $this->localizedText($row['product_name'], $row['lang']);
         $attributes['ingredients_text'] = $this->localizedText($row['ingredients_text'], $row['lang']);
 
-        foreach (['countries_tags', 'allergens_tags', 'traces_tags', 'additives_tags', 'nutriments'] as $field) {
+        foreach (['allergens_tags', 'traces_tags', 'additives_tags', 'nutriments'] as $field) {
             try {
                 $attributes[$field] = $this->structuredValue($row[$field]);
             } catch (RuntimeException $exception) {
                 throw new RuntimeException("{$barcode}, {$field}: {$exception->getMessage()}", previous: $exception);
             }
         }
+
+        $countryTags = $this->structuredValue($row['countries_tags']);
+        $countries = [];
+
+        if ($countryTags !== null && ! array_is_list($countryTags)) {
+            throw new RuntimeException("{$barcode}: countries_tags must be a list.");
+        }
+
+        foreach ($countryTags ?? [] as $tag) {
+            if (! is_string($tag)) {
+                throw new RuntimeException("{$barcode}: countries_tags must contain strings.");
+            }
+
+            $country = Country::fromImportTag(trim($tag))
+                ?? throw new RuntimeException("{$barcode}: unsupported country tag: {$tag}.");
+            $countries[$country->value] = $country;
+        }
+
+        $attributes['countries'] = $countryTags === null ? null : array_values($countries);
 
         foreach (['nutriscore_score', 'nova_group'] as $field) {
             $value = trim($row[$field]);

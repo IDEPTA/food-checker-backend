@@ -57,7 +57,7 @@ class ViewProduct extends ViewRecord
                             ->label('Категории')
                             ->badge()
                             ->placeholder('Не указаны'),
-                        TextEntry::make('countries_tags')
+                        TextEntry::make('countries')
                             ->label('Страны продажи')
                             ->badge()
                             ->placeholder('Нет данных'),

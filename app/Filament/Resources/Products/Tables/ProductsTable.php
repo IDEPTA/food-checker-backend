@@ -2,6 +2,9 @@
 
 namespace App\Filament\Resources\Products\Tables;
 
+use App\Enums\Country;
+use App\Enums\NovaGroup;
+use App\Enums\NutriscoreGrade;
 use App\Models\Product;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -9,10 +12,15 @@ use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
+use Filament\Forms\Components\TextInput;
 use Filament\Infolists\Components\ImageEntry;
 use Filament\Tables\Columns\ImageColumn;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\Filter;
+use Filament\Tables\Filters\Indicator;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 class ProductsTable
 {
@@ -67,6 +75,8 @@ class ProductsTable
                     ->toggleable(),
                 TextColumn::make('quantity')
                     ->label('Количество в упаковке')
+                    ->wrap()
+                    ->extraAttributes(['style' => 'max-width: 14rem; overflow-wrap: anywhere'])
                     ->sortable()
                     ->toggleable(),
                 TextColumn::make('lang')
@@ -84,7 +94,7 @@ class ProductsTable
                     ->limitList(3)
                     ->expandableLimitedList()
                     ->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('countries_tags')
+                TextColumn::make('countries')
                     ->label('Страны продажи')
                     ->listWithLineBreaks()
                     ->limitList(3)
@@ -161,7 +171,73 @@ class ProductsTable
                     ->toggleable(isToggledHiddenByDefault: true),
             ])
             ->filters([
-                //
+                SelectFilter::make('categories')
+                    ->label('Категории')
+                    ->relationship('categories', 'name')
+                    ->multiple()
+                    ->searchable()
+                    ->preload(),
+                SelectFilter::make('countries')
+                    ->label('Страны продажи')
+                    ->options(Country::class)
+                    ->multiple()
+                    ->searchable()
+                    ->query(function (Builder $query, array $data): Builder {
+                        if (blank($data['values'] ?? [])) {
+                            return $query;
+                        }
+
+                        return $query->where(function (Builder $query) use ($data): void {
+                            foreach ($data['values'] as $country) {
+                                $query->orWhereJsonContains('countries', $country);
+                            }
+                        });
+                    }),
+                SelectFilter::make('nutriscore_grade')
+                    ->label('Класс Nutri-Score')
+                    ->options(NutriscoreGrade::class)
+                    ->multiple(),
+                SelectFilter::make('nova_group')
+                    ->label('Группа NOVA')
+                    ->options(NovaGroup::class)
+                    ->multiple(),
+                Filter::make('nutriscore_score')
+                    ->label('Баллы Nutri-Score')
+                    ->schema([
+                        TextInput::make('from')
+                            ->label('Баллы Nutri-Score от')
+                            ->integer(),
+                        TextInput::make('until')
+                            ->label('Баллы Nutri-Score до')
+                            ->integer()
+                            ->gte('from'),
+                    ])
+                    ->query(function (Builder $query, array $data): Builder {
+                        return $query
+                            ->when(
+                                filled($data['from'] ?? null),
+                                fn(Builder $query): Builder => $query->where('nutriscore_score', '>=', $data['from']),
+                            )
+                            ->when(
+                                filled($data['until'] ?? null),
+                                fn(Builder $query): Builder => $query->where('nutriscore_score', '<=', $data['until']),
+                            );
+                    })
+                    ->indicateUsing(function (array $data): array {
+                        $indicators = [];
+
+                        if (filled($data['from'] ?? null)) {
+                            $indicators[] = Indicator::make('Баллы Nutri-Score от ' . $data['from'])
+                                ->removeField('from');
+                        }
+
+                        if (filled($data['until'] ?? null)) {
+                            $indicators[] = Indicator::make('Баллы Nutri-Score до ' . $data['until'])
+                                ->removeField('until');
+                        }
+
+                        return $indicators;
+                    }),
             ])
             ->recordActions([
                 ActionGroup::make([

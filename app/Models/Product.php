@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use App\Enums\Country;
 use App\Enums\NovaGroup;
 use App\Enums\NutriscoreGrade;
 use App\Models\Shared\File;
+use Illuminate\Database\Eloquent\Casts\AsEnumCollection;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -22,7 +24,7 @@ class Product extends Model
         'quantity',
         'lang',
         'ingredients_text',
-        'countries_tags',
+        'countries',
         'allergens_tags',
         'traces_tags',
         'additives_tags',
@@ -41,7 +43,7 @@ class Product extends Model
     protected function casts(): array
     {
         return [
-            'countries_tags' => 'array',
+            'countries' => AsEnumCollection::of(Country::class),
             'allergens_tags' => 'array',
             'traces_tags' => 'array',
             'additives_tags' => 'array',
@@ -53,17 +55,11 @@ class Product extends Model
         ];
     }
 
-    /**
-     * @return BelongsToMany
-     */
     public function categories(): BelongsToMany
     {
         return $this->belongsToMany(Category::class, 'category_product', 'product_id', 'category_id');
     }
 
-    /**
-     * @return MorphMany
-     */
     public function files(): MorphMany
     {
         return $this->morphMany(File::class, 'model');

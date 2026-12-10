@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\Products\Schemas;
 
+use App\Enums\Country;
 use App\Enums\NovaGroup;
 use App\Enums\NutriscoreGrade;
 use Filament\Forms\Components\Repeater;
@@ -50,7 +51,11 @@ class ProductForm
                             ->relationship('categories', 'name')
                             ->multiple()
                             ->searchable(),
-                        self::tagRepeater('countries_tags', 'Страны продажи'),
+                        Select::make('countries')
+                            ->label('Страны продажи')
+                            ->options(Country::class)
+                            ->multiple()
+                            ->searchable(),
                     ])
                     ->columns(2)
                     ->columnSpanFull(),
