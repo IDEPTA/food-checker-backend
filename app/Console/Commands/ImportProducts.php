@@ -9,12 +9,19 @@ use App\Models\Category;
 use App\Models\Product;
 use App\Models\Shared\File;
 use Illuminate\Console\Command;
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Support\Facades\DB;
 use JsonException;
 use RuntimeException;
 
 class ImportProducts extends Command
 {
+    private const array CATALOG_RELATIONS = [
+        'allergens_tags' => 'allergens',
+        'additives_tags' => 'additives',
+        'traces_tags' => 'allergenTraces',
+    ];
+
     protected $signature = 'products:import
                             {--dry-run : Parse the entire file without writing to the database}';
 
@@ -45,6 +52,7 @@ class ImportProducts extends Command
         $batch = [];
         $fileBatch = [];
         $categoryBatch = [];
+        $catalogBatch = [];
 
         try {
             if (! $this->option('dry-run')) {
@@ -58,7 +66,7 @@ class ImportProducts extends Command
             }
 
             $headers[0] = preg_replace('/^\xEF\xBB\xBF/', '', $headers[0]);
-            $required = array_merge(array_diff((new Product)->getFillable(), ['barcode', 'name', 'raw_data', 'countries']), ['code', 'product_name', 'images', 'categories_tags', 'countries_tags']);
+            $required = array_merge(array_diff((new Product)->getFillable(), ['barcode', 'name', 'raw_data', 'countries']), ['code', 'product_name', 'images', 'categories_tags', 'countries_tags'], array_keys(self::CATALOG_RELATIONS));
             $missing = array_diff($required, $headers);
 
             if ($missing !== [] || count(array_unique($headers)) !== count($headers)) {
@@ -95,15 +103,19 @@ class ImportProducts extends Command
                 }
 
                 $categoryBatch[$attributes['barcode']] = array_values(array_unique(array_merge($categoryBatch[$attributes['barcode']] ?? [], $tags)));
+                foreach (array_keys(self::CATALOG_RELATIONS) as $field) {
+                    $catalogBatch[$attributes['barcode']][$field] = $this->catalogTags($row, $field, $attributes['barcode']);
+                }
                 $batch[$attributes['barcode']] = (new Product($attributes))->getAttributes();
                 $fileBatch[$attributes['barcode']] = $this->imageFiles($attributes['barcode'], $row['images']);
                 $imageCount += count($fileBatch[$attributes['barcode']]);
 
                 if ($processed % 250 === 0) {
-                    $saved += $this->saveBatch($batch, $fileBatch, $categoryBatch);
+                    $saved += $this->saveBatch($batch, $fileBatch, $categoryBatch, $catalogBatch);
                     $batch = [];
                     $fileBatch = [];
                     $categoryBatch = [];
+                    $catalogBatch = [];
                     $this->line("Processed: {$processed}");
                 }
             }
@@ -112,7 +124,7 @@ class ImportProducts extends Command
                 throw new RuntimeException('Could not read the entire CSV file.');
             }
 
-            $saved += $this->saveBatch($batch, $fileBatch, $categoryBatch);
+            $saved += $this->saveBatch($batch, $fileBatch, $categoryBatch, $catalogBatch);
         } catch (RuntimeException $exception) {
             $this->error("Record {$processed}: {$exception->getMessage()}");
             $this->warn("Records saved before the error: {$saved}. You can rerun the import after fixing the error.");
@@ -157,7 +169,7 @@ class ImportProducts extends Command
         $attributes['name'] = $this->localizedText($row['product_name'], $row['lang']);
         $attributes['ingredients_text'] = $this->localizedText($row['ingredients_text'], $row['lang']);
 
-        foreach (['allergens_tags', 'traces_tags', 'additives_tags', 'nutriments'] as $field) {
+        foreach (['nutriments'] as $field) {
             try {
                 $attributes[$field] = $this->structuredValue($row[$field]);
             } catch (RuntimeException $exception) {
@@ -212,6 +224,31 @@ class ImportProducts extends Command
         return $attributes;
     }
 
+    /**
+     * @param  array<string, string>  $row
+     * @return list<string>
+     */
+    private function catalogTags(array $row, string $field, string $barcode): array
+    {
+        try {
+            $tags = $this->structuredValue($row[$field]) ?? [];
+        } catch (RuntimeException $exception) {
+            throw new RuntimeException("{$barcode}, {$field}: {$exception->getMessage()}", previous: $exception);
+        }
+
+        if (! array_is_list($tags)) {
+            throw new RuntimeException("{$barcode}: {$field} must be a list.");
+        }
+
+        foreach ($tags as $tag) {
+            if (! is_string($tag) || trim($tag) === '' || mb_strlen(trim($tag)) > 255) {
+                throw new RuntimeException("{$barcode}: {$field} must contain non-empty strings of at most 255 characters.");
+            }
+        }
+
+        return array_values(array_unique(array_map(trim(...), $tags)));
+    }
+
     private function localizedText(string $value, string $language): ?string
     {
         $translations = $this->structuredValue($value);
@@ -248,17 +285,21 @@ class ImportProducts extends Command
      * @param  array<string, array<string, mixed>>  $batch
      * @param  array<string, list<array<string, mixed>>>  $fileBatch
      * @param  array<string, list<string>>  $categoryBatch
+     * @param  array<string, array{allergens_tags: list<string>, additives_tags: list<string>, traces_tags: list<string>}>  $catalogBatch
      */
-    private function saveBatch(array $batch, array $fileBatch, array $categoryBatch): int
+    private function saveBatch(array $batch, array $fileBatch, array $categoryBatch, array $catalogBatch): int
     {
         if ($batch === [] || $this->option('dry-run')) {
             return 0;
         }
 
-        DB::transaction(function () use ($batch, $fileBatch, $categoryBatch): void {
+        DB::transaction(function () use ($batch, $fileBatch, $categoryBatch, $catalogBatch): void {
             Product::upsert(array_values($batch), ['barcode'], array_diff(array_keys(reset($batch)), ['barcode']));
 
             $products = Product::whereIn('barcode', array_keys($batch))->pluck('id', 'barcode');
+            foreach (self::CATALOG_RELATIONS as $field => $relationship) {
+                $this->saveCatalogRelations((new Product)->{$relationship}(), $field, $catalogBatch, $products->all());
+            }
             $files = [];
             $categoryLinks = [];
 
@@ -290,6 +331,54 @@ class ImportProducts extends Command
         });
 
         return count($batch);
+    }
+
+    /**
+     * @param  array<string, array{allergens_tags: list<string>, additives_tags: list<string>, traces_tags: list<string>}>  $catalogBatch
+     * @param  array<string, string>  $productIds
+     */
+    private function saveCatalogRelations(BelongsToMany $relation, string $field, array $catalogBatch, array $productIds): void
+    {
+        $catalogTags = [];
+        $productTags = [];
+
+        foreach ($catalogBatch as $barcode => $attributes) {
+            $tags = $attributes[$field];
+            $productTags[$barcode] = $tags;
+
+            foreach ($tags as $tag) {
+                $catalogTags[$tag] = true;
+            }
+        }
+
+        $catalogIds = $catalogTags === []
+            ? []
+            : $relation->getRelated()->newQuery()->whereIn('source_tag', array_keys($catalogTags))->pluck('id', 'source_tag')->all();
+
+        $missingTags = array_diff(array_keys($catalogTags), array_keys($catalogIds));
+
+        if ($missingTags !== []) {
+            throw new RuntimeException('Unknown '.$field.': '.implode(', ', $missingTags).'. Add them to ProductCatalogSeeder and run php artisan db:seed --class=ProductCatalogSeeder before importing products.');
+        }
+
+        $links = [];
+
+        foreach ($productTags as $barcode => $tags) {
+            foreach ($tags as $tag) {
+                $links[] = [
+                    $relation->getForeignPivotKeyName() => $productIds[$barcode],
+                    $relation->getRelatedPivotKeyName() => $catalogIds[$tag],
+                ];
+            }
+        }
+
+        DB::table($relation->getTable())
+            ->whereIn($relation->getForeignPivotKeyName(), array_values($productIds))
+            ->delete();
+
+        foreach (array_chunk($links, 500) as $chunk) {
+            DB::table($relation->getTable())->insert($chunk);
+        }
     }
 
     /**

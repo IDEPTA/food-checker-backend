@@ -5,6 +5,8 @@ namespace App\Filament\Resources\Products\Schemas;
 use App\Enums\Country;
 use App\Enums\NovaGroup;
 use App\Enums\NutriscoreGrade;
+use App\Models\Catalog\Additive;
+use App\Models\Catalog\Allergen;
 use Filament\Forms\Components\Repeater;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -65,9 +67,27 @@ class ProductForm
                             ->label('Состав')
                             ->rows(4)
                             ->columnSpanFull(),
-                        self::tagRepeater('allergens_tags', 'Аллергены'),
-                        self::tagRepeater('traces_tags', 'Возможные следы аллергенов'),
-                        self::tagRepeater('additives_tags', 'Пищевые добавки')
+                        Select::make('allergens')
+                            ->label('Аллергены')
+                            ->relationship('allergens', 'name')
+                            ->getOptionLabelFromRecordUsing(fn (Allergen $record): string => "{$record->name} ({$record->source_tag})")
+                            ->multiple()
+                            ->searchable(['name', 'source_tag'])
+                            ->preload(),
+                        Select::make('allergenTraces')
+                            ->label('Возможные следы аллергенов')
+                            ->relationship('allergenTraces', 'name')
+                            ->getOptionLabelFromRecordUsing(fn (Allergen $record): string => "{$record->name} ({$record->source_tag})")
+                            ->multiple()
+                            ->searchable(['name', 'source_tag'])
+                            ->preload(),
+                        Select::make('additives')
+                            ->label('Пищевые добавки')
+                            ->relationship('additives', 'name')
+                            ->getOptionLabelFromRecordUsing(fn (Additive $record): string => "{$record->name} ({$record->source_tag})")
+                            ->multiple()
+                            ->searchable(['name', 'source_tag'])
+                            ->preload()
                             ->columnSpanFull(),
                     ])
                     ->columns(2)
@@ -176,16 +196,6 @@ class ProductForm
                     ->collapsed()
                     ->columnSpanFull(),
             ]);
-    }
-
-    private static function tagRepeater(string $name, string $label): Repeater
-    {
-        return Repeater::make($name)
-            ->label($label)
-            ->simple(TextInput::make('tag')->required()->distinct())
-            ->defaultItems(0)
-            ->addActionLabel('Добавить')
-            ->reorderable(false);
     }
 
     private static function nutrientInput(string $name, string $label): TextInput

@@ -4,6 +4,8 @@ namespace App\Filament\Resources\Products\Pages;
 
 use App\Enums\NutriscoreGrade;
 use App\Filament\Resources\Products\ProductResource;
+use App\Models\Catalog\Additive;
+use App\Models\Catalog\Allergen;
 use App\Models\Product;
 use App\Models\Shared\File;
 use Filament\Actions\EditAction;
@@ -96,21 +98,9 @@ class ViewProduct extends ViewRecord
                             ->label('Состав')
                             ->placeholder('Нет данных')
                             ->columnSpanFull(),
-                        TextEntry::make('allergens_tags')
-                            ->label('Аллергены')
-                            ->badge()
-                            ->color('danger')
-                            ->placeholder('Нет данных'),
-                        TextEntry::make('traces_tags')
-                            ->label('Возможные следы аллергенов')
-                            ->badge()
-                            ->color('warning')
-                            ->placeholder('Нет данных'),
-                        TextEntry::make('additives_tags')
-                            ->label('Пищевые добавки')
-                            ->badge()
-                            ->placeholder('Нет данных')
-                            ->columnSpanFull(),
+                        self::catalogEntry('allergens', 'Аллергены', 'danger'),
+                        self::catalogEntry('allergenTraces', 'Возможные следы аллергенов', 'warning'),
+                        self::catalogEntry('additives', 'Пищевые добавки', 'primary'),
                     ])
                     ->columns(2)
                     ->columnSpanFull(),
@@ -203,5 +193,27 @@ class ViewProduct extends ViewRecord
                     ->collapsed()
                     ->columnSpanFull(),
             ]);
+    }
+
+    private static function catalogEntry(string $relationship, string $label, string $color): RepeatableEntry
+    {
+        return RepeatableEntry::make($relationship)
+            ->label($label)
+            ->schema([
+                Section::make(fn (Allergen|Additive $record): string => $record->name)
+                    ->icon('heroicon-o-information-circle')
+                    ->iconColor($color)
+                    ->schema([
+                        TextEntry::make('description')
+                            ->hiddenLabel()
+                            ->placeholder('Описание не указано'),
+                    ])
+                    ->compact()
+                    ->collapsed(),
+            ])
+            ->contained(false)
+            ->grid(['sm' => 2, 'xl' => 3])
+            ->placeholder('Нет данных')
+            ->columnSpanFull();
     }
 }

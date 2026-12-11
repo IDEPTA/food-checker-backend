@@ -5,6 +5,8 @@ namespace App\Filament\Resources\Products\Tables;
 use App\Enums\Country;
 use App\Enums\NovaGroup;
 use App\Enums\NutriscoreGrade;
+use App\Models\Catalog\Additive;
+use App\Models\Catalog\Allergen;
 use App\Models\Product;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
@@ -39,18 +41,18 @@ class ProductsTable
                     ->limit(1)
                     ->action(
                         Action::make('viewImage')
-                            ->modalHeading(fn(Product $record): string => $record->name ?? 'Изображение продукта')
+                            ->modalHeading(fn (Product $record): string => $record->name ?? 'Изображение продукта')
                             ->schema([
                                 ImageEntry::make('image')
                                     ->hiddenLabel()
-                                    ->state(fn(Product $record): ?string => $record->files->first()?->path)
-                                    ->disk(fn(Product $record): ?string => $record->files->first()?->disk === 'external'
+                                    ->state(fn (Product $record): ?string => $record->files->first()?->path)
+                                    ->disk(fn (Product $record): ?string => $record->files->first()?->disk === 'external'
                                         ? null
                                         : $record->files->first()?->disk)
                                     ->imageHeight('65vh')
                                     ->imageWidth('100%')
                                     ->extraImgAttributes(['style' => 'object-fit: contain'])
-                                    ->alt(fn(Product $record): string => $record->name ?? 'Изображение продукта')
+                                    ->alt(fn (Product $record): string => $record->name ?? 'Изображение продукта')
                                     ->placeholder('Изображение не добавлено'),
                             ])
                             ->modalSubmitAction(false)
@@ -102,27 +104,33 @@ class ProductsTable
                     ->searchable()
                     ->expandableLimitedList()
                     ->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('allergens_tags')
+                TextColumn::make('allergens.name')
                     ->label('Аллергены')
-                    ->listWithLineBreaks()
-                    ->limitList(3)
-                    ->expandableLimitedList()
+                    ->searchable()
+                    ->badge()
+                    ->color('danger')
+                    ->wrap()
+                    ->extraAttributes(['style' => 'max-width: 18rem'])
                     ->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('traces_tags')
+                TextColumn::make('allergenTraces.name')
                     ->label('Возможные следы аллергенов')
-                    ->listWithLineBreaks()
-                    ->limitList(3)
-                    ->expandableLimitedList()
+                    ->searchable()
+                    ->badge()
+                    ->color('warning')
+                    ->wrap()
+                    ->extraAttributes(['style' => 'max-width: 18rem'])
                     ->toggleable(isToggledHiddenByDefault: true),
-                TextColumn::make('additives_tags')
+                TextColumn::make('additives.name')
                     ->label('Пищевые добавки')
-                    ->listWithLineBreaks()
-                    ->limitList(3)
-                    ->expandableLimitedList()
+                    ->searchable()
+                    ->badge()
+                    ->color('primary')
+                    ->wrap()
+                    ->extraAttributes(['style' => 'max-width: 18rem'])
                     ->toggleable(isToggledHiddenByDefault: true),
                 TextColumn::make('nutriments')
                     ->label('Пищевая ценность')
-                    ->state(fn(Product $record): ?string => $record->nutriments === null
+                    ->state(fn (Product $record): ?string => $record->nutriments === null
                         ? null
                         : json_encode($record->nutriments, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR))
                     ->limit(100)
@@ -150,7 +158,7 @@ class ProductsTable
                     ->toggleable(),
                 TextColumn::make('raw_data')
                     ->label('Исходные данные')
-                    ->state(fn(Product $record): ?string => $record->raw_data === null
+                    ->state(fn (Product $record): ?string => $record->raw_data === null
                         ? null
                         : json_encode($record->raw_data, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR))
                     ->limit(100)
@@ -176,6 +184,27 @@ class ProductsTable
                     ->relationship('categories', 'name')
                     ->multiple()
                     ->searchable()
+                    ->preload(),
+                SelectFilter::make('allergens')
+                    ->label('Аллергены')
+                    ->relationship('allergens', 'name')
+                    ->getOptionLabelFromRecordUsing(fn (Allergen $record): string => "{$record->name} ({$record->source_tag})")
+                    ->multiple()
+                    ->searchable(['name', 'source_tag'])
+                    ->preload(),
+                SelectFilter::make('allergenTraces')
+                    ->label('Возможные следы аллергенов')
+                    ->relationship('allergenTraces', 'name')
+                    ->getOptionLabelFromRecordUsing(fn (Allergen $record): string => "{$record->name} ({$record->source_tag})")
+                    ->multiple()
+                    ->searchable(['name', 'source_tag'])
+                    ->preload(),
+                SelectFilter::make('additives')
+                    ->label('Пищевые добавки')
+                    ->relationship('additives', 'name')
+                    ->getOptionLabelFromRecordUsing(fn (Additive $record): string => "{$record->name} ({$record->source_tag})")
+                    ->multiple()
+                    ->searchable(['name', 'source_tag'])
                     ->preload(),
                 SelectFilter::make('countries')
                     ->label('Страны продажи')
@@ -216,23 +245,23 @@ class ProductsTable
                         return $query
                             ->when(
                                 filled($data['from'] ?? null),
-                                fn(Builder $query): Builder => $query->where('nutriscore_score', '>=', $data['from']),
+                                fn (Builder $query): Builder => $query->where('nutriscore_score', '>=', $data['from']),
                             )
                             ->when(
                                 filled($data['until'] ?? null),
-                                fn(Builder $query): Builder => $query->where('nutriscore_score', '<=', $data['until']),
+                                fn (Builder $query): Builder => $query->where('nutriscore_score', '<=', $data['until']),
                             );
                     })
                     ->indicateUsing(function (array $data): array {
                         $indicators = [];
 
                         if (filled($data['from'] ?? null)) {
-                            $indicators[] = Indicator::make('Баллы Nutri-Score от ' . $data['from'])
+                            $indicators[] = Indicator::make('Баллы Nutri-Score от '.$data['from'])
                                 ->removeField('from');
                         }
 
                         if (filled($data['until'] ?? null)) {
-                            $indicators[] = Indicator::make('Баллы Nutri-Score до ' . $data['until'])
+                            $indicators[] = Indicator::make('Баллы Nutri-Score до '.$data['until'])
                                 ->removeField('until');
                         }
 
